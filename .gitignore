@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.DS_Store
+*.blend1
+ai_brush/env/
+ai_brush/third_party/
+*.log

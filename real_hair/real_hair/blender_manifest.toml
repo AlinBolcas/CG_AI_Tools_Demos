@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+
+id = "real_hair_for_ai_characters"
+version = "2.0.0"
+name = "Real Hair for AI Characters"
+tagline = "Solid AI hair to an editable Blender groom"
+maintainer = "Arvolve <support@arvolve.ai>"
+type = "add-on"
+website = "https://github.com/AlinBolcas/CG_AI_Tools_Demos/tree/main/real_hair"
+tags = ["Mesh", "Object"]
+blender_version_min = "5.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+copyright = ["2026 Arvolve Ltd"]
