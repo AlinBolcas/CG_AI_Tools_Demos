@@ -11,6 +11,11 @@ Tested in Blender 5.2. Render with Cycles.
 Edit > Preferences > Get Extensions, the arrow menu, Install from Disk, pick the ZIP.
 The panel is in the 3D Viewport sidebar (press N): the Real Hair tab.
 
+## Try the example
+
+With no hair picked, the panel shows Load Example. It brings in a generated character and its
+solid hair, already picked. Press Grow Hair.
+
 ## Hair as its own mesh on a head
 
 1. Hair: pick the solid hair mesh. Head: pick the head or body it sits on.
@@ -31,7 +36,7 @@ select the hair by hand.
 
 - `<name>_groom_CRV`: the groom. Its own curves are the guides: comb them in Sculpt Mode and the
   hair follows. Every step is a modifier you can change or remove: Fill between guides, Clumps,
-  Curls, Waves, Flyaways, Uneven ends, Strand thickness, Keep above scalp.
+  Curls, Waves, Flyaways, Uneven ends, Strand thickness, Keep above scalp, Keep off body.
 - `<name>_scalp_GEO`: the scalp the hair is attached to. It shades the skin between the roots.
 - The solid hair is hidden, never deleted. Show solid hair brings it back.
 
@@ -52,6 +57,8 @@ Change these, then press Grow Hair again.
   hair combed back from the forehead with no parting.
 - Guides: more guides follow the solid more closely.
 - Sculpted grooves, Painted streaks: what the strand direction listens to.
+- Smoothness: how far the strand direction is evened out over the surface. Raise it to about 30
+  for sleek hair pulled back into a ponytail or a bun. Keep it low for curls.
 - Remove painted light: generated textures have light and shadow painted in.
 - Keep Selected as Mesh: for a hair tie, a band or a clip that is part of the hair mesh. Select
   its faces in Edit Mode and press it. They stay as mesh and the strands run under them.
@@ -59,6 +66,8 @@ Change these, then press Grow Hair again.
 ## Limits
 
 - It follows the surface of the solid. Braids and buns keep their outline, not their weave.
+- The hairline and the parting follow the solid too, lumps included.
+- A curl that rests on the skin in the solid comes out as a flat wisp there. Trim or comb those guides.
 - On a character with fused hair, only the scalp is rebuilt. Where long hair lay on the shoulders
   or the chest, the body under it has a hole.
 - Working copies are thinned to 150,000 faces, so very fine sculpted detail is averaged.

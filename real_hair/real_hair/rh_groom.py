@@ -3,14 +3,17 @@ hair node groups (the Essentials asset library) as a modifier stack that fills b
 and styles the strands. Every step stays live in the saved file: comb the guides in Sculpt Mode or
 change a modifier value, and the hair follows.
 
-The node groups are appended from the Blender installation into the file, so the saved .blend
-opens anywhere without the add-on.
+Two small node groups of our own close the stack: they keep the styled strands above the scalp and
+off the body. The node groups are appended from the Blender installation into the file, so the
+saved .blend opens anywhere without the add-on.
 """
 import os
 import bpy
 import numpy as np
+from .rh_mesh import live
 
 ASSET_FILE = "procedural_hair_node_assets.blend"
+REACH = 0.3                        # of the skull: how deep in the body a point is still moved out, and how far from an open edge that fades in
 STACK = (("Fill between guides", "Interpolate Hair Curves"),      # modifier name, Blender's node group
          ("Clumps", "Clump Hair Curves"),
          ("Curls", "Curl Hair Curves"),
@@ -18,7 +21,7 @@ STACK = (("Fill between guides", "Interpolate Hair Curves"),      # modifier nam
          ("Flyaways", "Frizz Hair Curves"),
          ("Uneven ends", "Trim Hair Curves"),
          ("Strand thickness", "Set Hair Curve Profile"))
-CLEAR = "Keep above scalp"
+CLEAR, OFF = "Keep above scalp", "Keep off body"
 
 PRESETS = {
     'STRAIGHT': dict(clump=0.25, clump_shape=1.0, wave=0.0, wave_len=1.2, curl=0.0, curl_len=0.35, flyaway=0.02, length_var=0.15),
@@ -98,8 +101,10 @@ def apply_style(ob, s):
     ob.update_tag(refresh={'DATA'})
 
 
-def build(ob, scalp_ob, s, size, seed=0):
-    """Put the groom stack on a curves object whose curves are the guides."""
+def build(ob, scalp_ob, body_ob, s, size, seed=0, opening=False):
+    """Put the groom stack on a curves object whose curves are the guides. body_ob: the thin copy
+    of the body that strands are kept off. opening: the hair was part of the body, which is open
+    under it."""
     groups = _groups()
     for mod in list(ob.modifiers):
         ob.modifiers.remove(mod)
@@ -130,70 +135,124 @@ def build(ob, scalp_ob, s, size, seed=0):
     for name, distance in (("Clumps", 0.07), ("Curls", 0.04)):
         set_input(ob.modifiers[name], "Existing Guide Map", False)
         set_input(ob.modifiers[name], "Guide Distance", distance * size)
-    clear = ob.modifiers.new(CLEAR, 'NODES')
-    clear.node_group = _clearance_group()
-    set_input(clear, "Scalp", scalp_ob)
-    set_input(clear, "Centre", tuple(ob.matrix_world.inverted() @ scalp_ob.matrix_world.translation))
-    set_input(clear, "Clearance", 0.01 * size)
+    centre = tuple(ob.matrix_world.inverted() @ scalp_ob.matrix_world.translation)
+    for name, group, values in (
+            (CLEAR, _scalp_group(), (("Scalp", scalp_ob), ("Centre", centre), ("Clearance", 0.01 * size))),
+            # where the hair was cut out of the body, the head is an opening and is left to the scalp
+            (OFF, _body_group(), (("Body", body_ob), ("Clearance", 0.012 * size), ("Reach", REACH * size),
+                                  ("Centre", centre), ("Head", 1.5 * size if opening else 0.0)))):
+        mod = ob.modifiers.new(name, 'NODES')
+        mod.node_group = group
+        for key, value in values:
+            set_input(mod, key, value)
     apply_style(ob, s)
 
 
-def _clearance_group():
-    """Geometry nodes that move strand points found under the scalp back onto it, so styling and
-    hand combing never push hair into the head. A ray from the skull centre finds the scalp."""
-    name = "RH keep above scalp"
-    ng = bpy.data.node_groups.get(name)
-    if ng is not None:
-        return ng
+def _group(name, inputs):
+    """A new geometry node group: Geometry in and out, plus the named inputs. Returns it with its
+    nodes, its links and its input and output nodes."""
     ng = bpy.data.node_groups.new(name, 'GeometryNodeTree')
     for direction in ('INPUT', 'OUTPUT'):
         ng.interface.new_socket("Geometry", in_out=direction, socket_type='NodeSocketGeometry')
-    ng.interface.new_socket("Scalp", in_out='INPUT', socket_type='NodeSocketObject')
-    ng.interface.new_socket("Centre", in_out='INPUT', socket_type='NodeSocketVector')
-    ng.interface.new_socket("Clearance", in_out='INPUT', socket_type='NodeSocketFloat')
-    n, l = ng.nodes, ng.links
-    src, dst = n.new("NodeGroupInput"), n.new("NodeGroupOutput")
+    for label, kind in inputs:
+        ng.interface.new_socket(label, in_out='INPUT', socket_type='NodeSocket' + kind)
+    return ng, ng.nodes, ng.links, ng.nodes.new("NodeGroupInput"), ng.nodes.new("NodeGroupOutput")
+
+
+def _op(nodes, kind, operation):
+    node = nodes.new({'V': "ShaderNodeVectorMath", 'M': "ShaderNodeMath", 'B': "FunctionNodeBooleanMath"}[kind])
+    node.operation = operation
+    return node
+
+
+def _lay_out(nodes):
+    for i, node in enumerate(nodes):
+        node.location = (i % 5 * 220, -(i // 5) * 220)
+
+
+def _scalp_group():
+    """Geometry nodes that move strand points found under the scalp back onto it, so styling and
+    hand combing never push hair into the head. A ray from the skull centre finds the scalp."""
+    name = "RH keep above scalp"
+    if name in bpy.data.node_groups:
+        return bpy.data.node_groups[name]
+    ng, n, l, src, dst = _group(name, (("Scalp", "Object"), ("Centre", "Vector"), ("Clearance", "Float")))
     info = n.new("GeometryNodeObjectInfo")
     info.transform_space = 'RELATIVE'
     pos = n.new("GeometryNodeInputPosition")
-    delta = n.new("ShaderNodeVectorMath")
-    delta.operation = 'SUBTRACT'
+    delta = _op(n, 'V', 'SUBTRACT')                         # from the centre to the point
     ray = n.new("GeometryNodeRaycast")
     ray.inputs["Ray Length"].default_value = 1e4
-    dist = n.new("ShaderNodeVectorMath")
-    dist.operation = 'LENGTH'
-    limit = n.new("ShaderNodeMath")
-    limit.operation = 'ADD'
-    under = n.new("ShaderNodeMath")
-    under.operation = 'LESS_THAN'
-    both = n.new("FunctionNodeBooleanMath")
-    both.operation = 'AND'
-    out = n.new("ShaderNodeVectorMath")
-    out.operation = 'NORMALIZE'
-    lift = n.new("ShaderNodeVectorMath")
-    lift.operation = 'SCALE'
+    dist, limit, under = _op(n, 'V', 'LENGTH'), _op(n, 'M', 'ADD'), _op(n, 'M', 'LESS_THAN')
+    both, out, lift = _op(n, 'B', 'AND'), _op(n, 'V', 'NORMALIZE'), _op(n, 'V', 'SCALE')
     move = n.new("GeometryNodeSetPosition")
-    l.new(src.outputs["Scalp"], info.inputs["Object"])
-    l.new(pos.outputs[0], delta.inputs[0])
-    l.new(src.outputs["Centre"], delta.inputs[1])
-    l.new(info.outputs["Geometry"], ray.inputs["Target Geometry"])
-    l.new(src.outputs["Centre"], ray.inputs["Source Position"])
-    l.new(delta.outputs[0], ray.inputs["Ray Direction"])
-    l.new(delta.outputs[0], dist.inputs[0])
-    l.new(ray.outputs["Hit Distance"], limit.inputs[0])
-    l.new(src.outputs["Clearance"], limit.inputs[1])
-    l.new(dist.outputs["Value"], under.inputs[0])
-    l.new(limit.outputs[0], under.inputs[1])
-    l.new(under.outputs[0], both.inputs[0])
-    l.new(ray.outputs["Is Hit"], both.inputs[1])
-    l.new(delta.outputs[0], out.inputs[0])
-    l.new(out.outputs[0], lift.inputs[0])
-    l.new(src.outputs["Clearance"], lift.inputs["Scale"])
-    l.new(src.outputs["Geometry"], move.inputs["Geometry"])
-    l.new(both.outputs[0], move.inputs["Selection"])
-    l.new(ray.outputs["Hit Position"], move.inputs["Position"])
-    l.new(lift.outputs[0], move.inputs["Offset"])
-    l.new(move.outputs["Geometry"], dst.inputs["Geometry"])
-    for i, node in enumerate(n):
-        node.location = (i % 5 * 220, -(i // 5) * 220)
+    for a, b in ((src.outputs["Scalp"], info.inputs["Object"]),
+                 (pos.outputs[0], delta.inputs[0]), (src.outputs["Centre"], delta.inputs[1]),
+                 (info.outputs["Geometry"], ray.inputs["Target Geometry"]), (src.outputs["Centre"], ray.inputs["Source Position"]),
+                 (delta.outputs[0], ray.inputs["Ray Direction"]), (delta.outputs[0], dist.inputs[0]),
+                 (ray.outputs["Hit Distance"], limit.inputs[0]), (src.outputs["Clearance"], limit.inputs[1]),
+                 (dist.outputs["Value"], under.inputs[0]), (limit.outputs[0], under.inputs[1]),   # nearer the centre than the scalp
+                 (under.outputs[0], both.inputs[0]), (ray.outputs["Is Hit"], both.inputs[1]),
+                 (delta.outputs[0], out.inputs[0]), (out.outputs[0], lift.inputs[0]), (src.outputs["Clearance"], lift.inputs["Scale"]),
+                 (src.outputs["Geometry"], move.inputs["Geometry"]), (both.outputs[0], move.inputs["Selection"]),
+                 (ray.outputs["Hit Position"], move.inputs["Position"]), (lift.outputs[0], move.inputs["Offset"]),
+                 (move.outputs["Geometry"], dst.inputs["Geometry"])):
+        l.new(a, b)
+    _lay_out(n)
+    return ng
+
+
+def _body_group():
+    """Geometry nodes that move strand points found inside the body, or nearer to it than the
+    clearance, out along the normal of the nearest surface: hair lying on the neck, the shoulders
+    and the chest stays on them through styling and combing. The search is the costly part, so it
+    only runs for points whose guide passes near the body (the rh_body attribute) and that are
+    further than Head from the centre of the head. Points deeper than Reach are not a shallow dip
+    and stay where they are. So do points whose nearest surface is an open edge of the body
+    (rh_edge: the rim left where fused hair was cut out of it): they are past the body, not in it.
+    Towards such an edge the move fades out, so no strand is moved at one point and left at the next."""
+    name = "RH keep off body"
+    if name in bpy.data.node_groups:
+        return bpy.data.node_groups[name]
+    ng, n, l, src, dst = _group(name, (("Body", "Object"), ("Clearance", "Float"), ("Reach", "Float"),
+                                       ("Centre", "Vector"), ("Head", "Float")))
+    info = n.new("GeometryNodeObjectInfo")
+    info.transform_space = 'RELATIVE'
+    pos, normal = n.new("GeometryNodeInputPosition"), n.new("GeometryNodeInputNormal")
+    near, edge = n.new("GeometryNodeInputNamedAttribute"), n.new("GeometryNodeInputNamedAttribute")
+    near.inputs["Name"].default_value, edge.inputs["Name"].default_value = "rh_body", "rh_edge"
+    far, away, both = _op(n, 'V', 'DISTANCE'), _op(n, 'M', 'GREATER_THAN'), _op(n, 'M', 'MULTIPLY')
+    at, way, rim = (n.new("GeometryNodeSampleNearestSurface") for _ in range(3))
+    at.data_type = way.data_type = 'FLOAT_VECTOR'           # the nearest point of the body, its normal, and whether it is an open edge
+    out, rel = _op(n, 'V', 'NORMALIZE'), _op(n, 'V', 'SUBTRACT')
+    height = _op(n, 'V', 'DOT_PRODUCT')                     # of the point above the surface: negative inside
+    low, deep, shallow, inland = _op(n, 'M', 'LESS_THAN'), _op(n, 'M', 'ADD'), _op(n, 'M', 'GREATER_THAN'), _op(n, 'M', 'SUBTRACT')
+    shallow.inputs[1].default_value, inland.inputs[0].default_value = 0.0, 1.0    # inland: 0 on an open edge, 1 well away from it
+    lift, if_low, if_shallow, if_inland = _op(n, 'M', 'SUBTRACT'), *(_op(n, 'M', 'MULTIPLY') for _ in range(3))
+    push = _op(n, 'V', 'SCALE')
+    move = n.new("GeometryNodeSetPosition")
+    for a, b in ((src.outputs["Body"], info.inputs["Object"]),
+                 # which points to look at: cheap
+                 (pos.outputs[0], far.inputs[0]), (src.outputs["Centre"], far.inputs[1]),
+                 (far.outputs["Value"], away.inputs[0]), (src.outputs["Head"], away.inputs[1]),
+                 (live(near.outputs, "Attribute"), both.inputs[0]), (away.outputs[0], both.inputs[1]),
+                 # how far to move them: the search
+                 (info.outputs["Geometry"], at.inputs["Mesh"]), (pos.outputs[0], live(at.inputs, "Value")),
+                 (info.outputs["Geometry"], way.inputs["Mesh"]), (normal.outputs[0], live(way.inputs, "Value")),
+                 (info.outputs["Geometry"], rim.inputs["Mesh"]), (live(edge.outputs, "Attribute"), live(rim.inputs, "Value")),
+                 (live(rim.outputs, "Value"), inland.inputs[1]),
+                 (live(way.outputs, "Value"), out.inputs[0]),
+                 (pos.outputs[0], rel.inputs[0]), (live(at.outputs, "Value"), rel.inputs[1]),
+                 (rel.outputs[0], height.inputs[0]), (out.outputs[0], height.inputs[1]),
+                 (height.outputs["Value"], low.inputs[0]), (src.outputs["Clearance"], low.inputs[1]),
+                 (height.outputs["Value"], deep.inputs[0]), (src.outputs["Reach"], deep.inputs[1]), (deep.outputs[0], shallow.inputs[0]),
+                 (src.outputs["Clearance"], lift.inputs[0]), (height.outputs["Value"], lift.inputs[1]),
+                 (lift.outputs[0], if_low.inputs[0]), (low.outputs[0], if_low.inputs[1]),
+                 (if_low.outputs[0], if_shallow.inputs[0]), (shallow.outputs[0], if_shallow.inputs[1]),
+                 (if_shallow.outputs[0], if_inland.inputs[0]), (inland.outputs[0], if_inland.inputs[1]),
+                 (out.outputs[0], push.inputs[0]), (if_inland.outputs[0], push.inputs["Scale"]),
+                 (src.outputs["Geometry"], move.inputs["Geometry"]), (both.outputs[0], move.inputs["Selection"]),
+                 (push.outputs[0], move.inputs["Offset"]), (move.outputs["Geometry"], dst.inputs["Geometry"])):
+        l.new(a, b)
+    _lay_out(n)
     return ng

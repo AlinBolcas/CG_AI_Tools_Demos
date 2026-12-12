@@ -1,10 +1,11 @@
 """Check the add-on end to end on a small head made here. No files needed.
 
-  blender -b --factory-startup --python real_hair/tests/rh_check.py
+  blender -b --factory-startup --python tests/rh_check.py
 
 Builds a head and a solid cap of hair with painted streaks, once as two objects (the solid's
 inner wall weaving over and under the skin) and once fused into one mesh, grows both through the
-add-on's own buttons and checks what comes out. Prints
+add-on's own buttons and checks what comes out. Then loads the example that ships with the add-on
+and grows it. Prints
 RH_CHECK PASSED or the first thing that failed.
 """
 import os, sys, math
@@ -15,6 +16,9 @@ from mathutils import Vector
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import real_hair
+from real_hair.rh_build import names
+
+rh_names = lambda hair: names(hair)["groom"]
 
 HEAD, R, SHAPE = Vector((0.0, 0.0, 0.30)), 0.09, (0.9, 1.1, 1.0)
 SKIN, HAIR = (0.55, 0.33, 0.25), (0.09, 0.045, 0.02)
@@ -64,7 +68,7 @@ def check(groom, body, label):
     assert groom is not None and groom.type == 'CURVES', f"{label}: no groom object"
     assert len(groom.data.curves) > 100, f"{label}: only {len(groom.data.curves)} guides"
     names = [m.name for m in groom.modifiers]
-    for want in ("Fill between guides", "Clumps", "Strand thickness", "Keep above scalp"):
+    for want in ("Fill between guides", "Clumps", "Strand thickness", "Keep above scalp", "Keep off body"):
         assert want in names, f"{label}: modifier {want} is missing"
     ev = groom.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
     assert len(ev.curves) > 5000, f"{label}: only {len(ev.curves)} strands"
@@ -103,6 +107,15 @@ def main():
     assert bpy.ops.real_hair.find_hair() == {'FINISHED'}, "fused hair: Find Hair did not finish"
     assert bpy.ops.real_hair.grow() == {'FINISHED'}, "fused hair: Grow Hair did not finish"
     check(bpy.data.objects.get("fusedBust_groom_CRV"), bust, "fused hair")
+
+    for ob in list(bpy.data.objects):                       # the example that ships with the add-on
+        bpy.data.objects.remove(ob)
+    assert bpy.ops.real_hair.example() == {'FINISHED'}, "Load Example did not finish"
+    assert rh.hair is not None and rh.head is not None, "Load Example did not pick the hair and the head"
+    assert bpy.ops.real_hair.grow() == {'FINISHED'}, "example: Grow Hair did not finish"
+    groom = bpy.data.objects.get(rh_names(rh.hair))
+    assert groom is not None and len(groom.data.curves) > 1000, "example: too few guides"
+    print(f"[rh_check] example: {len(groom.data.curves)} guides")
     real_hair.unregister()
     print("RH_CHECK PASSED")
 

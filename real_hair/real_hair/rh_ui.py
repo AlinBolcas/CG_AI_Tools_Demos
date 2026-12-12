@@ -19,6 +19,7 @@ class RH_PT_main(_Panel, bpy.types.Panel):
         col.prop(rh, "head")
         if rh.hair is None:
             col.label(text="Pick the solid hair mesh", icon='INFO')
+            col.operator("real_hair.example", icon='IMPORT')
             return
         if rh.head is None:                                 # hair fused into the character: marked by colour
             box = col.box().column(align=True)

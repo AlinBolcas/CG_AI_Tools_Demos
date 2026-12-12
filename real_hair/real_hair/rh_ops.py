@@ -1,7 +1,10 @@
 """The panel's buttons."""
+import os
 import bpy
 import numpy as np
 from . import rh_build, rh_mesh
+
+EXAMPLE = os.path.join(os.path.dirname(__file__), "example", "realHair_example.blend")
 
 
 class _Step:
@@ -92,7 +95,24 @@ They stay as mesh and the strands run under them. With nothing selected, nothing
         return f"{int(mask.sum())} faces stay as mesh. Press Grow Hair to apply."
 
 
-classes = (RH_OT_grow, RH_OT_find_hair, RH_OT_show_hair, RH_OT_use_selection, RH_OT_keep_selection)
+class RH_OT_example(bpy.types.Operator):
+    """Bring in the example: a generated character and its solid hair, picked and ready for Grow Hair"""
+    bl_idname = "real_hair.example"
+    bl_label = "Load Example"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        with bpy.data.libraries.load(EXAMPLE, link=False) as (src, dst):
+            dst.objects = list(src.objects)
+        for ob in dst.objects:
+            context.scene.collection.objects.link(ob)
+        rh = context.scene.real_hair
+        rh.hair = next(ob for ob in dst.objects if ob.name.startswith("exampleHair"))
+        rh.head = next(ob for ob in dst.objects if ob.name.startswith("exampleHead"))
+        return {'FINISHED'}
+
+
+classes = (RH_OT_grow, RH_OT_find_hair, RH_OT_show_hair, RH_OT_use_selection, RH_OT_keep_selection, RH_OT_example)
 
 
 def register():

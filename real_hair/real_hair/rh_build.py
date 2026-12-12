@@ -9,6 +9,7 @@ import time
 import bpy
 import numpy as np
 from mathutils import Matrix
+from mathutils.kdtree import KDTree
 from . import rh_mesh, rh_scalp, rh_flow, rh_guides, rh_groom, rh_look
 
 HIDE = "Hide solid hair"
@@ -23,7 +24,7 @@ def log(msg):
 
 def names(hair_ob):
     base = re.sub(r"_(GEO|PLY)$", "", hair_ob.name)[:40]
-    return dict(groom=base + "_groom_CRV", scalp=base + "_scalp_GEO", coll=base + "_groom_COL",
+    return dict(groom=base + "_groom_CRV", scalp=base + "_scalp_GEO", collider=base + "_collider_GEO", coll=base + "_groom_COL",
                 hair_mat=base + "_groom_MAT", scalp_mat=base + "_scalp_MAT")
 
 
@@ -113,6 +114,37 @@ def _scalp_object(scene, nm, skull, skin, root, tint):
     return ob
 
 
+def _collider_object(scene, nm, body, band):
+    """A thin, hidden copy of the body, faces pointing outwards: what the styled strands are kept
+    off. Searching the character's own million faces at every change of a slider would take a minute.
+    Each vertex carries how near it is to an open edge (rh_edge: 1 on the edge, 0 from band away):
+    past an open edge there is no body to be kept off, and towards it less and less."""
+    me = bpy.data.meshes.new(nm["collider"])
+    me.from_pydata(body.co.tolist(), [], body.tris.tolist())
+    ob = _object(scene, nm["collider"], me, nm["coll"])
+    thin = ob.modifiers.new("thin", 'DECIMATE')
+    thin.ratio = min(1.0, 30000 / len(body.tris))
+    ob.data = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    ob.data.name = nm["collider"]
+    ob.modifiers.remove(thin)
+    bpy.data.meshes.remove(me)
+    me = ob.data
+    used, ends, co = np.empty(len(me.loops), np.int64), np.empty(len(me.edges) * 2, np.int64), np.empty(len(me.vertices) * 3)
+    me.loops.foreach_get("edge_index", used)
+    me.edges.foreach_get("vertices", ends)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    rim = np.unique(ends.reshape(-1, 2)[np.bincount(used, minlength=len(me.edges)) == 1])    # an open edge has one face
+    tree = KDTree(len(rim))
+    for i in rim:
+        tree.insert(co[i], i)
+    tree.balance()
+    edge = [max(0.0, 1 - tree.find(p)[2] / band) for p in co] if len(rim) else np.zeros(len(co))
+    me.attributes.new("rh_edge", 'FLOAT', 'POINT').data.foreach_set("value", np.asarray(edge, np.float32))
+    ob.hide_viewport = ob.hide_render = True
+    return ob
+
+
 def _curves_object(scene, nm, guides, scalp_ob, skull, s):
     """The guides as a hair curves object attached to the scalp."""
     sizes = [len(g["P"]) for g in guides]
@@ -123,6 +155,7 @@ def _curves_object(scene, nm, guides, scalp_ob, skull, s):
     cu.position_data.foreach_set("vector", P.astype(np.float32).ravel())
     cu.attributes.new("hair_color", 'FLOAT_COLOR', 'POINT').data.foreach_set(
         "color", np.concatenate([C, np.ones((len(C), 1))], 1).astype(np.float32).ravel())
+    cu.attributes.new("rh_body", 'FLOAT', 'POINT').data.foreach_set("value", np.concatenate([g["B"] for g in guides]).astype(np.float32))
     q = rh_mesh.unit(skull.to_unit(np.array([g["P"][0] for g in guides])))
     uv = 0.5 + 0.12 * q[:, :2] / np.maximum(1.0 + q[:, 2:3], 0.05)        # the scalp's own UV at each root
     cu.surface = scalp_ob
@@ -168,23 +201,25 @@ def grow(scene, hair_ob, head_ob, s):
         f"{'the skin of the head' if skull.real else 'rebuilt under the hair'} ({time.time() - t:.1f}s)")
     keep = rh_mesh.get_mask(hair_ob, rh_mesh.KEEP)         # a tie or a clip in the hair mesh stays as it is
     other = rh_mesh.near_faces(hair_ob, keep, hair, 0.02 * skull.size) if keep is not None else np.zeros(len(hair.tris), bool)
-    line, like = rh_flow.lines(hair, s.grooves, s.streaks, s.smoothness)
+    outer = rh_guides.outside(hair, body, skull)
+    line, like = rh_flow.lines(hair, outer, s.grooves, s.streaks, s.smoothness)
     typical = np.median(hair.col[like > 0.6], 0)            # where the texture is not hair coloured (skin bled in at
     hair.col = typical + (hair.col - typical) * like[:, None]   # the hairline, a tie) strands take the typical colour
-    guides = rh_guides.trace(hair, body, skull, line, other, s.guide_count, s.seed, s.flow == 'SWEPT')
+    guides = rh_guides.trace(hair, body, skull, outer, line, other, s.guide_count, s.seed, s.flow == 'SWEPT')
     if len(guides) < 10:
         raise ValueError("Too few guides could be traced. Check that the hair sits on the head, and the hairline sliders.")
     log(f"guides: {len(guides)} ({time.time() - t:.1f}s)")
     nm = names(hair_ob)
     skin = np.median(body.col[body.co[:, 2] > skull.c[2]], 0)
-    root = 0.5 * np.median(np.array([g["C"][0] for g in guides]), 0)            # roots lie in each other's shadow
+    root = 0.75 * np.median(np.array([g["C"][0] for g in guides]), 0)           # roots lie in each other's shadow
     scalp_ob = _scalp_object(scene, nm, skull, skin, root, s.root_shadow)
     ob = _curves_object(scene, nm, guides, scalp_ob, skull, s)
-    for child in (scalp_ob, ob):                            # the groom moves with the head
+    body_ob = _collider_object(scene, nm, body, rh_groom.REACH * skull.size)
+    for child in (scalp_ob, ob, body_ob):                   # the groom moves with the head
         world = child.matrix_world.copy()
         child.parent = head_ob or hair_ob
         child.matrix_world = world
-    rh_groom.build(ob, scalp_ob, s, skull.size, s.seed)
+    rh_groom.build(ob, scalp_ob, body_ob, s, skull.size, s.seed, fused)
     hidden = rh_mesh.get_mask(hair_ob) if fused else np.ones(len(hair_ob.data.polygons), bool)
     rh_mesh.set_mask(hair_ob, hidden & ~keep if keep is not None else hidden, rh_mesh.HIDDEN)
     show_solid(hair_ob, False)
